@@ -1,0 +1,284 @@
+# ============================================================
+# 药膳食养智能平台 — Sealos 云部署配置
+# 使用方式:
+#   1. 将下方 IMAGE_REGISTRY 替换为你的镜像仓库地址
+#   2. kubectl apply -f sealos-app.yaml
+# ============================================================
+
+---
+# PostgreSQL 数据库
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yaoshan-postgres
+  labels:
+    app: yaoshan-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: yaoshan-postgres
+  template:
+    metadata:
+      labels:
+        app: yaoshan-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: yaoshan-secrets
+                  key: postgres_password
+            - name: POSTGRES_DB
+              value: yaoshan
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: yaoshan-postgres-pvc
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: yaoshan-postgres-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yaoshan-postgres
+spec:
+  selector:
+    app: yaoshan-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+
+---
+# Redis
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yaoshan-redis
+  labels:
+    app: yaoshan-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: yaoshan-redis
+  template:
+    metadata:
+      labels:
+        app: yaoshan-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yaoshan-redis
+spec:
+  selector:
+    app: yaoshan-redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+
+---
+# 后端 API 服务
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yaoshan-server
+  labels:
+    app: yaoshan-server
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: yaoshan-server
+  template:
+    metadata:
+      labels:
+        app: yaoshan-server
+    spec:
+      containers:
+        - name: server
+          image: YOUR_REGISTRY/yaoshan-server:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://postgres:$(POSTGRES_PASSWORD)@yaoshan-postgres:5432/yaoshan"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: yaoshan-secrets
+                  key: postgres_password
+            - name: REDIS_URL
+              value: "redis://yaoshan-redis:6379/0"
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: yaoshan-secrets
+                  key: secret_key
+            - name: DEBUG
+              value: "false"
+            - name: CORS_ORIGINS
+              value: '["https://yaoshan.example.com","http://localhost:3000"]'
+          resources:
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yaoshan-server
+spec:
+  selector:
+    app: yaoshan-server
+  ports:
+    - port: 8000
+      targetPort: 8000
+
+---
+# 前端服务
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yaoshan-client
+  labels:
+    app: yaoshan-client
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: yaoshan-client
+  template:
+    metadata:
+      labels:
+        app: yaoshan-client
+    spec:
+      containers:
+        - name: client
+          image: YOUR_REGISTRY/yaoshan-client:latest
+          ports:
+            - containerPort: 80
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yaoshan-client
+spec:
+  selector:
+    app: yaoshan-client
+  ports:
+    - port: 80
+      targetPort: 80
+
+---
+# Ingress — 公开域名入口 (替换为你的 Sealos 分配域名)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: yaoshan-ingress
+  annotations:
+    kubernetes.io/ingress.class: nginx
+spec:
+  rules:
+    - host: yaoshan.example.com   # <--- 替换为 Sealos 分配的域名
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: yaoshan-client
+                port:
+                  number: 80
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: yaoshan-server
+                port:
+                  number: 8000
+          - path: /docs
+            pathType: Prefix
+            backend:
+              service:
+                name: yaoshan-server
+                port:
+                  number: 8000
+          - path: /redoc
+            pathType: Prefix
+            backend:
+              service:
+                name: yaoshan-server
+                port:
+                  number: 8000
+
+---
+# Secrets
+apiVersion: v1
+kind: Secret
+metadata:
+  name: yaoshan-secrets
+type: Opaque
+stringData:
+  postgres_password: "yaoshan-postgres-2026!Secure"
+  secret_key: "yaoshan-production-secret-key-change-me-2026"
